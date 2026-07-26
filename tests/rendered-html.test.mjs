@@ -55,6 +55,11 @@ test("keeps curriculum, sync, accessibility and offline contracts intact", async
   assert.match(page, /starlight-korean-study-sessions/);
   assert.match(page, /starlight-korean-detailed-mistakes/);
   assert.match(page, /starlight-korean-question-reports/);
+  assert.match(page, /starlight-korean-exam-attempts/);
+  assert.match(page, /階段大考 · 檢查真正學會多少/);
+  assert.match(page, /五項能力分析/);
+  assert.match(page, /錯題詳解/);
+  assert.match(page, /結業星章/);
   assert.match(page, /LEARNING SUPPORT/);
   assert.match(page, /家長／老師協助/);
   assert.match(page, /skip-link/);
@@ -75,6 +80,7 @@ test("keeps curriculum, sync, accessibility and offline contracts intact", async
     assert.match(exercises, new RegExp(`"${kind}"`));
   }
   assert.match(exercises, /buildCheckpointExercises/);
+  assert.match(classRoute, /examResults/);
   assert.match(page, /playFixedAudio/);
   assert.match(schema, /learningProfiles/);
   assert.match(schema, /classMembers/);
