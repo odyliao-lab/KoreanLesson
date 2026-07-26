@@ -8,6 +8,11 @@ import {
   buildLessonExercises,
 } from "../app/learning-exercises.ts";
 import { getCardChineseSupport } from "../app/card-chinese-support.ts";
+import {
+  buildComprehensiveExam,
+  examCoverageDays,
+  scoreComprehensiveExam,
+} from "../app/exam-system.ts";
 
 const root = new URL("../", import.meta.url);
 
@@ -261,6 +266,79 @@ test("audits every five-day checkpoint as a ten-question cumulative review", asy
         [...new Set(checkpoint.map((exercise) => exercise.sourceDay))],
         [day - 4, day - 3, day - 2, day - 1, day],
       );
+    }
+  }
+});
+
+test("builds balanced comprehensive midterm and final exams for every level", async () => {
+  const levels = [
+    [
+      "beginner",
+      await loadLessonArray("app/page.tsx", "lessons", ts.ScriptKind.TSX),
+    ],
+    [
+      "intermediate",
+      await loadLessonArray(
+        "app/intermediate-lessons.ts",
+        "intermediateLessons",
+        ts.ScriptKind.TS,
+      ),
+    ],
+    [
+      "advanced",
+      await loadLessonArray(
+        "app/advanced-lessons.ts",
+        "advancedLessons",
+        ts.ScriptKind.TS,
+      ),
+    ],
+  ];
+  const abilities = [
+    "pronunciation",
+    "listening",
+    "vocabulary",
+    "grammar",
+    "application",
+  ];
+
+  for (const [level, lessons] of levels) {
+    for (const type of ["midterm", "final"]) {
+      const exam = buildComprehensiveExam(lessons, level, type, 1);
+      const retake = buildComprehensiveExam(lessons, level, type, 2);
+      const expectedCount = type === "midterm" ? 20 : 30;
+      const coverage = examCoverageDays(level, lessons.length, type);
+      assert.equal(exam.length, expectedCount);
+      assert.deepEqual(
+        [...new Set(exam.map((question) => question.sourceDay))].sort(
+          (a, b) => a - b,
+        ),
+        Array.from({ length: coverage }, (_, index) => index + 1),
+      );
+      assert.deepEqual(
+        [...new Set(exam.map((question) => question.ability))].sort(),
+        [...abilities].sort(),
+      );
+      exam.forEach((question) => {
+        assert.ok(question.answer);
+        assert.ok(question.explanation.includes(question.answer));
+        assert.ok(question.acceptedAnswers.includes(question.answer));
+      });
+      assert.deepEqual(
+        exam.map((question) => question.examQuestionId).sort(),
+        retake.map((question) => question.examQuestionId).sort(),
+      );
+      assert.notDeepEqual(
+        exam.map((question) => question.examQuestionId),
+        retake.map((question) => question.examQuestionId),
+      );
+
+      const perfectAnswers = Object.fromEntries(
+        exam.map((question) => [question.examQuestionId, question.answer]),
+      );
+      const result = scoreComprehensiveExam(exam, perfectAnswers);
+      assert.equal(result.score, 100);
+      assert.equal(result.passed, true);
+      assert.equal(result.wrongAnswers.length, 0);
     }
   }
 });

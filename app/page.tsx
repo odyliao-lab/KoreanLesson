@@ -16,10 +16,35 @@ import {
   buildLessonExercises,
   type PracticeExercise,
 } from "./learning-exercises";
+import {
+  buildComprehensiveExam,
+  EXAM_PASS_SCORE,
+  examAbilityLabels,
+  examCoverageDays,
+  examQuestionCount,
+  scoreComprehensiveExam,
+  type ExamAbility,
+  type ExamQuestion,
+  type ExamResult,
+  type ExamType,
+} from "./exam-system";
 import { getCardChineseSupport } from "./card-chinese-support";
 
-type View = "home" | "map" | "journal" | "lesson" | "coach";
+type View = "home" | "map" | "journal" | "lesson" | "exam" | "coach";
 type Level = "beginner" | "intermediate" | "advanced";
+
+type ExamAttempt = {
+  id: string;
+  level: Level;
+  examType: ExamType;
+  attemptNumber: number;
+  score: number;
+  passed: boolean;
+  correctCount: number;
+  totalQuestions: number;
+  abilityScores: Record<ExamAbility, number>;
+  completedAt: string;
+};
 
 type StudySession = {
   key: string;
@@ -94,6 +119,7 @@ type CloudClass = {
     lastActive?: string | null;
     completedKeys?: string[];
     recentMistakes?: Array<Partial<DetailedMistake>>;
+    examResults?: ExamAttempt[];
   }[];
   assignments?: ClassAssignment[];
   parentLinks?: Array<{
@@ -899,6 +925,14 @@ export default function Home() {
     Record<string, string>
   >({});
   const [studySessions, setStudySessions] = useState<StudySession[]>([]);
+  const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>([]);
+  const [examType, setExamType] = useState<ExamType>("midterm");
+  const [examStarted, setExamStarted] = useState(false);
+  const [examAttemptNumber, setExamAttemptNumber] = useState(1);
+  const [examIndex, setExamIndex] = useState(0);
+  const [examAnswers, setExamAnswers] = useState<Record<string, string>>({});
+  const [examDraftAnswer, setExamDraftAnswer] = useState("");
+  const [examResult, setExamResult] = useState<ExamResult | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [syncStatus, setSyncStatus] = useState(
     "免登入模式：資料保存在這台裝置",
@@ -969,6 +1003,9 @@ export default function Home() {
       const savedSessions = localStorage.getItem(
         "starlight-korean-study-sessions",
       );
+      const savedExamAttempts = localStorage.getItem(
+        "starlight-korean-exam-attempts",
+      );
       const savedContrast = localStorage.getItem(
         "starlight-korean-high-contrast",
       );
@@ -991,6 +1028,7 @@ export default function Home() {
         setQuestionReports(JSON.parse(savedQuestionReports));
       if (savedDates) setCompletionDates(JSON.parse(savedDates));
       if (savedSessions) setStudySessions(JSON.parse(savedSessions));
+      if (savedExamAttempts) setExamAttempts(JSON.parse(savedExamAttempts));
       if (savedContrast === "true") setHighContrast(true);
       if (savedRole && ["student", "teacher", "parent"].includes(savedRole))
         setProfileRole(savedRole as "student" | "teacher" | "parent");
@@ -1005,6 +1043,7 @@ export default function Home() {
     const targetDay = Number(params.get("day"));
     const targetStage = Number(params.get("stage"));
     const targetQuestion = Number(params.get("question"));
+    const targetExamType = params.get("exam") as ExamType | null;
     if (
       targetView === "lesson" &&
       targetLevel &&
@@ -1024,7 +1063,19 @@ export default function Home() {
           ? Math.max(0, Math.min(targetDay % 5 === 0 ? 9 : 7, targetQuestion))
           : 0,
       );
-    } else if (targetView && ["home", "map", "journal", "coach"].includes(targetView)) {
+    } else if (
+      targetView === "exam" &&
+      targetLevel &&
+      ["beginner", "intermediate", "advanced"].includes(targetLevel) &&
+      (targetExamType === "midterm" || targetExamType === "final")
+    ) {
+      setView("exam");
+      setActiveLevel(targetLevel);
+      setExamType(targetExamType);
+    } else if (
+      targetView &&
+      ["home", "map", "journal", "coach"].includes(targetView)
+    ) {
       setView(targetView);
     }
     restoredUrl.current = true;
@@ -1106,6 +1157,10 @@ export default function Home() {
       JSON.stringify(studySessions),
     );
     localStorage.setItem(
+      "starlight-korean-exam-attempts",
+      JSON.stringify(examAttempts),
+    );
+    localStorage.setItem(
       "starlight-korean-high-contrast",
       String(highContrast),
     );
@@ -1123,6 +1178,7 @@ export default function Home() {
     questionReports,
     completionDates,
     studySessions,
+    examAttempts,
     highContrast,
     profileRole,
     classCode,
@@ -1139,10 +1195,21 @@ export default function Home() {
       params.set("day", String(activeDay));
       params.set("stage", String(activeStage));
       if (activeStage === 2) params.set("question", String(practiceIndex));
+    } else if (view === "exam") {
+      params.set("level", activeLevel);
+      params.set("exam", examType);
     }
     const query = params.toString();
     window.history.replaceState({}, "", query ? `/?${query}` : "/");
-  }, [hydrated, view, activeLevel, activeDay, activeStage, practiceIndex]);
+  }, [
+    hydrated,
+    view,
+    activeLevel,
+    activeDay,
+    activeStage,
+    practiceIndex,
+    examType,
+  ]);
 
   useEffect(() => {
     if (!timerRunning || timerSeconds <= 0) return;
@@ -1222,6 +1289,28 @@ export default function Home() {
     currentExercise.answer,
     currentExercise.acceptedAnswers,
   );
+  const examQuestions: ExamQuestion[] = buildComprehensiveExam(
+    activeLessons,
+    activeLevel,
+    examType,
+    examAttemptNumber,
+  );
+  const currentExamQuestion = examQuestions[examIndex] ?? examQuestions[0];
+  const currentExamAnswer = currentExamQuestion
+    ? examAnswers[currentExamQuestion.examQuestionId] ?? ""
+    : "";
+  const examCoverage = examCoverageDays(
+    activeLevel,
+    activeLessons.length,
+    examType,
+  );
+  const examUnlocked = activeCompleted.filter(
+    (day) => day <= examCoverage,
+  ).length >= examCoverage;
+  const latestExamAttempt = (level: Level, type: ExamType) =>
+    examAttempts
+      .filter((attempt) => attempt.level === level && attempt.examType === type)
+      .sort((a, b) => b.completedAt.localeCompare(a.completedAt))[0];
   const currentGuide =
     guideProfiles.find((profile) => lesson.guide.startsWith(profile.key)) ??
     guideProfiles[0];
@@ -1314,14 +1403,14 @@ export default function Home() {
       hint: "勇敢重練錯題",
     },
     {
-      name: "初級出發",
-      earned: beginnerProgress === 100,
-      hint: "完成初級",
+      name: "初級結業星章",
+      earned: Boolean(latestExamAttempt("beginner", "final")?.passed),
+      hint: "通過初級期末考",
     },
     {
       name: "正式出道",
-      earned: advancedProgress === 100,
-      hint: "完成三階段",
+      earned: Boolean(latestExamAttempt("advanced", "final")?.passed),
+      hint: "通過高級期末考",
     },
   ];
   const timerLabel = `${String(Math.floor(timerSeconds / 60)).padStart(
@@ -1383,6 +1472,64 @@ export default function Home() {
     setTimerSeconds(15 * 60);
     setTimerRunning(false);
     navigate("lesson");
+  }
+
+  function openExam(type: ExamType, level: Level = activeLevel) {
+    const nextAttempt =
+      examAttempts.filter(
+        (attempt) => attempt.level === level && attempt.examType === type,
+      ).length + 1;
+    setActiveLevel(level);
+    setExamType(type);
+    setExamAttemptNumber(nextAttempt);
+    setExamStarted(false);
+    setExamIndex(0);
+    setExamAnswers({});
+    setExamDraftAnswer("");
+    setExamResult(null);
+    navigate("exam");
+  }
+
+  function saveExamAnswer(value: string) {
+    if (!currentExamQuestion) return;
+    setExamAnswers((current) => ({
+      ...current,
+      [currentExamQuestion.examQuestionId]: value,
+    }));
+    setExamDraftAnswer(value);
+  }
+
+  function finishExam() {
+    const result = scoreComprehensiveExam(examQuestions, examAnswers);
+    const completedAt = new Date().toISOString();
+    const attempt: ExamAttempt = {
+      id: `${activeLevel}-${examType}-${completedAt}`,
+      level: activeLevel,
+      examType,
+      attemptNumber: examAttemptNumber,
+      score: result.score,
+      passed: result.passed,
+      correctCount: result.correctCount,
+      totalQuestions: result.totalQuestions,
+      abilityScores: result.abilityScores,
+      completedAt,
+    };
+    setExamAttempts((current) => [attempt, ...current].slice(0, 60));
+    setExamResult(result);
+    setExamStarted(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function moveExamQuestion(direction: -1 | 1) {
+    const next = Math.max(
+      0,
+      Math.min(examQuestions.length - 1, examIndex + direction),
+    );
+    setExamIndex(next);
+    setExamDraftAnswer(
+      examAnswers[examQuestions[next]?.examQuestionId ?? ""] ?? "",
+    );
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function openMistakeReview(item: DetailedMistake) {
@@ -1608,7 +1755,7 @@ export default function Home() {
 
   function learningPayload() {
     return {
-      version: 4,
+      version: 5,
       completedDays,
       completedIntermediateDays,
       completedAdvancedDays,
@@ -1619,6 +1766,7 @@ export default function Home() {
       questionReports,
       completionDates,
       studySessions,
+      examAttempts,
     };
   }
 
@@ -1645,6 +1793,8 @@ export default function Home() {
       setCompletionDates(data.completionDates as Record<string, string>);
     if (Array.isArray(data.studySessions))
       setStudySessions(data.studySessions as StudySession[]);
+    if (Array.isArray(data.examAttempts))
+      setExamAttempts(data.examAttempts as ExamAttempt[]);
   }
 
   async function markQuestionIssue() {
@@ -1993,15 +2143,31 @@ export default function Home() {
 
   function exportClassReport(course: CloudClass) {
     const rows = [
-      ["姓名", "身分", "完成率", "學習分鐘", "錯題次數", "最後活動"],
-      ...(course.members ?? []).map((member) => [
-        member.displayName,
-        member.role,
-        `${member.progress ?? 0}%`,
-        String(member.minutes ?? 0),
-        String(member.mistakes ?? 0),
-        member.lastActive?.slice(0, 10) ?? "",
-      ]),
+      [
+        "姓名",
+        "身分",
+        "完成率",
+        "學習分鐘",
+        "錯題次數",
+        "最近大考",
+        "大考分數",
+        "最後活動",
+      ],
+      ...(course.members ?? []).map((member) => {
+        const latest = member.examResults?.[0];
+        return [
+          member.displayName,
+          member.role,
+          `${member.progress ?? 0}%`,
+          String(member.minutes ?? 0),
+          String(member.mistakes ?? 0),
+          latest
+            ? `${levelMeta[latest.level].shortName}${latest.examType === "midterm" ? "期中考" : "期末考"}`
+            : "",
+          latest ? String(latest.score) : "",
+          member.lastActive?.slice(0, 10) ?? "",
+        ];
+      }),
       [],
       ["作業", "課程", "截止日期", "完成", "平均分數", "遲交", "逾期未交"],
       ...(course.assignments ?? []).map((assignment) => [
@@ -2347,6 +2513,68 @@ export default function Home() {
               })}
             </div>
 
+            <section className="exam-hub" aria-labelledby="exam-hub-title">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">COMPREHENSIVE EXAMS</p>
+                  <h2 id="exam-hub-title">階段大考 · 檢查真正學會多少</h2>
+                </div>
+                <span>70 分及格 · 可補考</span>
+              </div>
+              <div className="exam-card-grid">
+                {(["midterm", "final"] as const).map((type) => {
+                  const coverage = examCoverageDays(
+                    activeLevel,
+                    activeLessons.length,
+                    type,
+                  );
+                  const unlocked =
+                    activeCompleted.filter((day) => day <= coverage).length >=
+                    coverage;
+                  const latest = latestExamAttempt(activeLevel, type);
+                  return (
+                    <article className="exam-card" key={type}>
+                      <span>{type === "midterm" ? "MIDTERM" : "FINAL"}</span>
+                      <h3>{type === "midterm" ? "期中考" : "期末考"}</h3>
+                      <p>
+                        Day 1–{coverage} · {examQuestionCount(type)} 題
+                        <br />
+                        發音、聽力、單字、文法與應用
+                      </p>
+                      {latest ? (
+                        <div
+                          className={`exam-latest ${latest.passed ? "passed" : ""}`}
+                        >
+                          最近成績 <strong>{latest.score} 分</strong>
+                          <small>
+                            {latest.passed ? "已通過" : "未達 70 分，可再挑戰"}
+                          </small>
+                        </div>
+                      ) : (
+                        <div className="exam-latest">
+                          尚未應考
+                          <small>
+                            完成 Day {coverage} 後解鎖
+                          </small>
+                        </div>
+                      )}
+                      <button
+                        className="primary-button"
+                        disabled={!unlocked}
+                        onClick={() => openExam(type)}
+                      >
+                        {unlocked
+                          ? latest
+                            ? "再次挑戰 →"
+                            : "查看考前說明 →"
+                          : `尚需完成前 ${coverage} 課`}
+                      </button>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+
             <div className="future-levels">
               {(["beginner", "intermediate", "advanced"] as const)
                 .filter((level) => level !== activeLevel)
@@ -2409,6 +2637,37 @@ export default function Home() {
                 <small>課</small>
               </article>
             </div>
+            {examAttempts.length > 0 && (
+              <section className="journal-exams">
+                <div className="section-heading">
+                  <div>
+                    <p className="eyebrow">EXAM RECORDS</p>
+                    <h2>大考成績與結業星章</h2>
+                  </div>
+                </div>
+                <div className="journal-exam-grid">
+                  {examAttempts.slice(0, 6).map((attempt) => (
+                    <article key={attempt.id}>
+                      <span>
+                        {levelMeta[attempt.level].shortName}
+                        {attempt.examType === "midterm" ? "期中考" : "期末考"}
+                      </span>
+                      <strong>{attempt.score} 分</strong>
+                      <small>
+                        {attempt.passed ? "已通過" : "可補考"} · 第{" "}
+                        {attempt.attemptNumber} 次 ·{" "}
+                        {attempt.completedAt.slice(0, 10)}
+                      </small>
+                      <button
+                        onClick={() => openExam(attempt.examType, attempt.level)}
+                      >
+                        再次挑戰
+                      </button>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
             <div className="journal-grid">
               <article className="journal-summary">
                 <div className="big-progress">
@@ -2835,6 +3094,21 @@ export default function Home() {
                                       /{course.assignments.length}
                                     </p>
                                   )}
+                                  {!!member.examResults?.length && (
+                                    <details>
+                                      <summary>大考成績</summary>
+                                      {member.examResults.map((attempt) => (
+                                        <p key={attempt.id}>
+                                          {levelMeta[attempt.level].shortName}
+                                          {attempt.examType === "midterm"
+                                            ? "期中考"
+                                            : "期末考"}
+                                          ：<b>{attempt.score} 分</b> ·{" "}
+                                          {attempt.passed ? "通過" : "待補考"}
+                                        </p>
+                                      ))}
+                                    </details>
+                                  )}
                                   {!!member.recentMistakes?.length && (
                                     <details>
                                       <summary>
@@ -3165,6 +3439,279 @@ export default function Home() {
                   )}
                 </div>
               </>
+            )}
+          </section>
+        )}
+
+        {view === "exam" && (
+          <section className="exam-view">
+            <button className="back-button" onClick={() => navigate("map")}>
+              ← 返回學習地圖
+            </button>
+            {!examUnlocked ? (
+              <div className="exam-intro exam-locked">
+                <p className="eyebrow">EXAM LOCKED</p>
+                <h1>先完成 Day 1–{examCoverage}</h1>
+                <p>
+                  大考會整合前面學過的內容。完成範圍內的所有課程後，就能開始作答。
+                </p>
+                <button className="primary-button" onClick={() => navigate("map")}>
+                  回到地圖繼續學習
+                </button>
+              </div>
+            ) : examResult ? (
+              <div className="exam-result">
+                <div className={`result-hero ${examResult.passed ? "passed" : ""}`}>
+                  <p className="eyebrow">
+                    {examType === "midterm" ? "MIDTERM RESULT" : "FINAL RESULT"}
+                  </p>
+                  <h1>{examResult.score} 分</h1>
+                  <strong>
+                    {examResult.passed
+                      ? "합격이에요! 通過大考"
+                      : "再複習一下，就更接近通過"}
+                  </strong>
+                  <p>
+                    答對 {examResult.correctCount} / {examResult.totalQuestions} 題
+                    · 及格標準 {EXAM_PASS_SCORE} 分
+                  </p>
+                </div>
+                <section className="ability-section">
+                  <div className="section-heading">
+                    <div>
+                      <p className="eyebrow">ABILITY REPORT</p>
+                      <h2>五項能力分析</h2>
+                    </div>
+                  </div>
+                  <div className="ability-grid">
+                    {(Object.keys(examAbilityLabels) as ExamAbility[]).map(
+                      (ability) => (
+                        <article key={ability}>
+                          <span>{examAbilityLabels[ability]}</span>
+                          <strong>{examResult.abilityScores[ability]}%</strong>
+                          <i>
+                            <b
+                              style={{
+                                width: `${examResult.abilityScores[ability]}%`,
+                              }}
+                            />
+                          </i>
+                        </article>
+                      ),
+                    )}
+                  </div>
+                </section>
+                <section className="wrong-review">
+                  <div className="section-heading">
+                    <div>
+                      <p className="eyebrow">WRONG ANSWER REVIEW</p>
+                      <h2>
+                        {examResult.wrongAnswers.length
+                          ? `錯題詳解 · ${examResult.wrongAnswers.length} 題`
+                          : "全數答對，太出色了！"}
+                      </h2>
+                    </div>
+                  </div>
+                  {examResult.wrongAnswers.map(({ question, submittedAnswer }) => (
+                    <article key={question.examQuestionId}>
+                      <span>
+                        Day {question.sourceDay} · {question.kicker}
+                      </span>
+                      <h3>{question.question}</h3>
+                      <dl>
+                        <div>
+                          <dt>你的答案</dt>
+                          <dd>{submittedAnswer || "未作答"}</dd>
+                        </div>
+                        <div>
+                          <dt>正確答案</dt>
+                          <dd lang="ko">{question.answer}</dd>
+                        </div>
+                      </dl>
+                      <p>{question.explanation}</p>
+                    </article>
+                  ))}
+                </section>
+                {examType === "final" && examResult.passed && (
+                  <section className="certificate-card">
+                    <span>✦ ST★RLIGHT CERTIFICATE ✦</span>
+                    <h2>{levelMeta[activeLevel].shortName}結業星章</h2>
+                    <p>
+                      已完成 {levelMeta[activeLevel].shortName}全部課程並通過期末考。
+                    </p>
+                  </section>
+                )}
+                <div className="exam-result-actions">
+                  <button onClick={() => navigate("map")}>返回學習地圖</button>
+                  <button
+                    className="primary-button"
+                    onClick={() => openExam(examType)}
+                  >
+                    重新編排題目再考一次 →
+                  </button>
+                </div>
+              </div>
+            ) : !examStarted ? (
+              <div className="exam-intro">
+                <p className="eyebrow">
+                  {examType === "midterm" ? "MIDTERM EXAM" : "FINAL EXAM"}
+                </p>
+                <h1>
+                  {levelMeta[activeLevel].shortName}
+                  {examType === "midterm" ? "期中考" : "期末考"}
+                </h1>
+                <p>
+                  範圍是 Day 1–{examCoverage}，共 {examQuestions.length} 題。
+                  完成後一次公布成績、五項能力與每題詳解。
+                </p>
+                <div className="exam-rules">
+                  <article>
+                    <strong>{EXAM_PASS_SCORE}</strong>
+                    <span>及格分數</span>
+                  </article>
+                  <article>
+                    <strong>{examQuestions.length}</strong>
+                    <span>總題數</span>
+                  </article>
+                  <article>
+                    <strong>不限時</strong>
+                    <span>建議 30–45 分鐘</span>
+                  </article>
+                  <article>
+                    <strong>第 {examAttemptNumber} 次</strong>
+                    <span>每次重新排序</span>
+                  </article>
+                </div>
+                <ul>
+                  <li>作答中不顯示答案，交卷後才會看到完整解析。</li>
+                  <li>可以返回上一題修改；未完成的題目也會計入錯題。</li>
+                  <li>未通過可以補考，系統會保留每次成績。</li>
+                </ul>
+                <button
+                  className="primary-button"
+                  onClick={() => {
+                    setExamStarted(true);
+                    setExamIndex(0);
+                    setExamDraftAnswer("");
+                  }}
+                >
+                  我準備好了，開始作答 →
+                </button>
+              </div>
+            ) : (
+              <div className="exam-session">
+                <aside className="exam-sidebar">
+                  <p>{levelMeta[activeLevel].shortName}大考</p>
+                  <strong>
+                    {examType === "midterm" ? "期中考" : "期末考"}
+                  </strong>
+                  <span>
+                    已作答 {Object.keys(examAnswers).length} /{" "}
+                    {examQuestions.length}
+                  </span>
+                  <div className="exam-question-nav" aria-label="大考題目">
+                    {examQuestions.map((question, index) => (
+                      <button
+                        key={question.examQuestionId}
+                        className={`${index === examIndex ? "current" : ""} ${
+                          examAnswers[question.examQuestionId] ? "answered" : ""
+                        }`}
+                        onClick={() => {
+                          setExamIndex(index);
+                          setExamDraftAnswer(
+                            examAnswers[question.examQuestionId] ?? "",
+                          );
+                        }}
+                      >
+                        {index + 1}
+                      </button>
+                    ))}
+                  </div>
+                </aside>
+                <div className="exam-question-card">
+                  <div className="exam-question-heading">
+                    <span>
+                      第 {examIndex + 1} / {examQuestions.length} 題
+                    </span>
+                    <small>{currentExamQuestion.kicker}</small>
+                  </div>
+                  <h1>{currentExamQuestion.question}</h1>
+                  {(currentExamQuestion.kind === "listen" ||
+                    currentExamQuestion.kind === "dictation") && (
+                    <button
+                      className="listen-question-button"
+                      onClick={() =>
+                        currentExamQuestion.audioPath
+                          ? playFixedAudio(
+                              currentExamQuestion.audioPath,
+                              currentExamQuestion.audio ?? "",
+                              true,
+                            )
+                          : speak(currentExamQuestion.audio ?? "", true)
+                      }
+                    >
+                      ♫ 播放題目語音
+                    </button>
+                  )}
+                  {currentExamQuestion.interaction === "options" ? (
+                    <div className="answer-grid">
+                      {currentExamQuestion.options.map((option) => (
+                        <button
+                          key={option}
+                          className={
+                            currentExamAnswer === option ? "answer-selected" : ""
+                          }
+                          onClick={() => saveExamAnswer(option)}
+                        >
+                          {option}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="written-answer">
+                      <label htmlFor="written-exam-answer">你的韓文答案</label>
+                      <textarea
+                        id="written-exam-answer"
+                        value={examDraftAnswer}
+                        onChange={(event) => saveExamAnswer(event.target.value)}
+                        placeholder="在這裡輸入韓文…"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                      />
+                    </div>
+                  )}
+                  <div className="exam-navigation">
+                    <button
+                      disabled={examIndex === 0}
+                      onClick={() => moveExamQuestion(-1)}
+                    >
+                      ← 上一題
+                    </button>
+                    {examIndex < examQuestions.length - 1 ? (
+                      <button
+                        className="primary-button"
+                        onClick={() => moveExamQuestion(1)}
+                      >
+                        下一題 →
+                      </button>
+                    ) : (
+                      <button
+                        className="primary-button"
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `確定交卷嗎？目前已作答 ${Object.keys(examAnswers).length} / ${examQuestions.length} 題。`,
+                            )
+                          )
+                            finishExam();
+                        }}
+                      >
+                        交卷並查看成績
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
             )}
           </section>
         )}

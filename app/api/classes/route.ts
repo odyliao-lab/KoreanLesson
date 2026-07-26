@@ -34,6 +34,18 @@ type LearningPayload = {
       updatedAt?: string;
     }
   >;
+  examAttempts?: {
+    id?: string;
+    level?: string;
+    examType?: string;
+    attemptNumber?: number;
+    score?: number;
+    passed?: boolean;
+    correctCount?: number;
+    totalQuestions?: number;
+    abilityScores?: Record<string, number>;
+    completedAt?: string;
+  }[];
 };
 
 function createCode() {
@@ -64,6 +76,7 @@ function summarizePayload(payload: string) {
     lastActive: null as string | null,
     completedKeys: [] as string[],
     recentMistakes: [] as Array<Record<string, unknown>>,
+    examResults: [] as Array<Record<string, unknown>>,
   };
   try {
     const data = JSON.parse(payload) as LearningPayload;
@@ -92,6 +105,27 @@ function summarizePayload(payload: string) {
           (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
         )
         .slice(0, 5),
+      examResults: (data.examAttempts ?? [])
+        .filter(
+          (attempt) =>
+            attempt.id &&
+            attempt.level &&
+            attempt.examType &&
+            typeof attempt.score === "number" &&
+            attempt.completedAt,
+        )
+        .sort((a, b) =>
+          (b.completedAt ?? "").localeCompare(a.completedAt ?? ""),
+        )
+        .filter(
+          (attempt, index, attempts) =>
+            attempts.findIndex(
+              (candidate) =>
+                candidate.level === attempt.level &&
+                candidate.examType === attempt.examType,
+            ) === index,
+        )
+        .slice(0, 6),
     };
   } catch {
     return fallback;
